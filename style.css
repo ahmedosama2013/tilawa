@@ -393,16 +393,8 @@ input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border-radius
 @media (max-width: 560px) {
   /* Anchor the translation menu to the topbar so it keeps an even margin on both sides. */
   .topbar-tools .dd { position: static; }
-  .topbar-tools .dd-list { top: calc(100% + 4px); right: 12px; left: auto; max-width: calc(100vw - 24px); }
-}
-@media (max-width: 560px) {
-  /* Anchor the translation dropdown to the right edge of its toggle button
-     so it expands inward toward the center instead of hitting the screen edge */
-  #translationMenu .dd-menu,
-  #translationMenu [role="listbox"],
-  #translationMenu [role="menu"] {
-    left: auto;
-    right: 0;
-    max-width: calc(100vw - 24px);
+  .topbar-tools .dd-list {
+    top: calc(100% + 4px); right: 12px; left: auto; margin: 0;
+    width: min(320px, calc(100% - 24px)); min-width: 0; max-width: none;
   }
 }
