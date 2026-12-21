@@ -43,6 +43,7 @@
     <div class="tabs" role="tablist" aria-label="Browse">
       <button type="button" role="tab" id="tabSurahs" aria-selected="true" aria-controls="panelSurahs">Surahs</button>
       <button type="button" role="tab" id="tabSaved" aria-selected="false" aria-controls="panelSaved" tabindex="-1">Saved</button>
+      <button type="button" role="tab" id="tabFind" aria-selected="false" aria-controls="panelFind" tabindex="-1">Find</button>
     </div>
 
     <div class="panel" id="panelSurahs" role="tabpanel" aria-labelledby="tabSurahs">
@@ -55,9 +56,18 @@
     <div class="panel" id="panelSaved" role="tabpanel" aria-labelledby="tabSaved" hidden>
       <ul class="saved-list" id="savedList"></ul>
     </div>
+
+    <div class="panel" id="panelFind" role="tabpanel" aria-labelledby="tabFind" hidden>
+      <div class="search">
+        <input id="findInput" type="search" placeholder="Search the text, or type 2:255" aria-label="Search the Quran text" autocomplete="off">
+      </div>
+      <p class="find-status" id="findStatus" role="status"></p>
+      <ul class="find-list" id="findList"></ul>
+    </div>
     <footer class="credits">
       <p>Made by <a href="mailto:ahmedosama2013b@gmail.com">ahmedosama2013b@gmail.com</a></p>
       <button type="button" class="link-btn" id="aboutBtn">About Tilawa</button>
+      <button type="button" class="link-btn" id="offlineBtn">Offline and downloads</button>
     </footer>
   </aside>
 
@@ -87,6 +97,7 @@
 
     <div class="opts">
       <button class="chip-btn" id="repeatBtn" type="button" aria-pressed="false" title="Repeat this ayah"></button>
+      <div class="dd dd-sm dd-up" id="sleepMenu"></div>
       <div class="dd dd-sm dd-up" id="speedMenu"></div>
     </div>
   </footer>
@@ -101,7 +112,24 @@
       <li>Bookmark an ayah to find it again in the Saved tab.</li>
     </ul>
     <button type="button" class="primary" id="welcomeClose" autofocus>Start reading</button>
-    <p class="welcome-credit">Made By <a href="mailto:ahmedosama2013b@gmail.com">ahmedosama2013b@gmail.com</a></p>
+    <p class="welcome-credit">Made by <a href="mailto:ahmedosama2013b@gmail.com">ahmedosama2013b@gmail.com</a></p>
+  </dialog>
+
+  <dialog class="welcome offline" id="offline" aria-labelledby="offlineTitle">
+    <h2 id="offlineTitle">Offline and downloads</h2>
+    <section class="off-sec" aria-labelledby="offTextTitle">
+      <h3 id="offTextTitle">Quran text</h3>
+      <p id="textStatus"></p>
+      <button type="button" class="primary" id="textBtn">Download all text</button>
+    </section>
+    <section class="off-sec" aria-labelledby="offAudioTitle">
+      <h3 id="offAudioTitle">Audio</h3>
+      <p id="audioCurrent"></p>
+      <button type="button" class="primary" id="audioBtn">Download this surah</button>
+      <p class="off-note" id="audioNote" role="status"></p>
+      <ul class="off-list" id="audioList"></ul>
+    </section>
+    <button type="button" class="link-btn off-close" id="offlineClose">Close</button>
   </dialog>
 
   <div class="toast" id="toast" role="status" hidden></div>
