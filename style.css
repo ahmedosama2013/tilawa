@@ -328,8 +328,8 @@ input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border-radius
 @media (max-width: 899px) {
   .menu-btn { display: inline-grid; }
   .sidebar {
-    top: 0; bottom: 0; width: min(88vw, 360px); z-index: 50;
-    padding-top: var(--header-h);
+    top: var(--header-h); bottom: 0; width: min(88vw, 360px); z-index: 50;
+    padding-top: 0;
     transform: translateX(-100%); visibility: hidden;
     transition: transform var(--t-base) var(--ease), visibility 0s linear var(--t-base);
   }

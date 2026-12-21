@@ -1,11 +1,11 @@
-const VERSION = 'tilawa-v2';
+const VERSION = 'tilawa-v3';
 const AUDIO_CACHE = 'tilawa-audio'; // downloaded recitations; never wiped by a version bump
 const SHELL = ['./', 'index.html', 'style.css', 'script.js', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 const API_HOST = 'api.alquran.cloud';
 const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then((c) => Promise.allSettled(SHELL.map((u) => c.add(u)))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -79,8 +79,12 @@ self.addEventListener('fetch', (e) => {
       e.respondWith(networkFirst(req)
         .then((res) => (res.ok ? res : caches.match('index.html').then((c) => c || res)))
         .catch(() => caches.match('index.html')));
-    } else {
+    } else if (req.destination === 'image') {
       e.respondWith(staleWhileRevalidate(req));
+    } else {
+      // Scripts, styles and the manifest are fetched fresh first, so the page never runs an old
+      // script.js against a new index.html. The cache is only the offline fallback.
+      e.respondWith(networkFirst(req));
     }
   }
 });
