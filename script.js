@@ -223,7 +223,7 @@ const warm = new Audio();
 warm.preload = 'auto';
 function prefetchNext() {
   const next = state.audioAyahs[state.index + 1];
-  if (next) warm.src = audioUrl(next);
+  if (next) warm.src = playUrl(next);
 }
 
 /* ---------- API ---------- */
@@ -231,7 +231,13 @@ function prefetchNext() {
 const cache = new Map();
 async function api(path) {
   if (cache.has(path)) return cache.get(path);
-  const res = await fetch(API + path);
+  let res;
+  try { res = await fetch(API + path); }
+  catch (err) {
+    const local = await localSurah(path);
+    if (local) { cache.set(path, local); return local; }
+    throw err;
+  }
   if (!res.ok) throw new Error('Request failed (' + res.status + ')');
   const json = await res.json();
   if (json.code !== 200) throw new Error(json.status || 'The Quran API returned an error');
@@ -363,13 +369,14 @@ function toggleBookmark(s, a) {
 }
 
 function selectTab(name) {
-  const saved = name === 'saved';
-  $('tabSurahs').setAttribute('aria-selected', !saved);
-  $('tabSurahs').tabIndex = saved ? -1 : 0;
-  $('tabSaved').setAttribute('aria-selected', saved);
-  $('tabSaved').tabIndex = saved ? 0 : -1;
-  $('panelSurahs').hidden = saved;
-  $('panelSaved').hidden = !saved;
+  const tabs = { surahs: ['tabSurahs', 'panelSurahs'], saved: ['tabSaved', 'panelSaved'], find: ['tabFind', 'panelFind'] };
+  for (const [key, [tab, panel]] of Object.entries(tabs)) {
+    const on = key === name;
+    $(tab).setAttribute('aria-selected', on);
+    $(tab).tabIndex = on ? 0 : -1;
+    $(panel).hidden = !on;
+  }
+  if (name === 'find') $('findInput').focus();
 }
 
 /* ---------- Drawer (mobile) ---------- */
@@ -464,9 +471,9 @@ async function openSurah(n, { ayah = null } = {}) {
   try {
     const viaEveryAyah = Boolean(reciterById(state.reciter).folder);
     const [text, tr, audioData] = await Promise.all([
-      api(`/surah/${n}/quran-uthmani`),
+      api(`/surah/${n}/${TEXT_EDITION}`),
       loadTranslation(n),
-      viaEveryAyah ? null : api(`/surah/${n}/${state.reciter}`)
+      viaEveryAyah ? null : api(`/surah/${n}/${state.reciter}`).catch(() => null)
     ]);
     if (token !== state.token) return;
 
@@ -612,7 +619,7 @@ function playIndex(i) {
   if (!state.audioAyahs.length) return;
   state.index = clamp(i, 0, state.audioAyahs.length - 1);
   const a = state.audioAyahs[state.index];
-  audio.src = audioUrl(a);
+  audio.src = playUrl(a);
   audio.playbackRate = state.speed;
   state.hasSrc = true;
   audio.play().catch(onPlayError);
@@ -695,12 +702,19 @@ function updateMediaSession() {
   navigator.mediaSession.setActionHandler('nexttrack', () => step(1));
 }
 
-audio.addEventListener('play', () => { state.playing = true; syncPlayer(); });
+audio.addEventListener('play', () => {
+  clearInterval(fadeTimer);
+  audio.volume = 1;
+  if (sleep.endsAt && Date.now() >= sleep.endsAt) clearSleep();
+  state.playing = true;
+  syncPlayer();
+});
 audio.addEventListener('pause', () => { state.playing = false; syncPlayer(); });
 audio.addEventListener('waiting', () => $('player').classList.add('is-loading'));
 audio.addEventListener('playing', () => $('player').classList.remove('is-loading'));
 audio.addEventListener('canplay', () => $('player').classList.remove('is-loading'));
 audio.addEventListener('timeupdate', updateProgress);
+audio.addEventListener('timeupdate', checkSleep);
 audio.addEventListener('loadedmetadata', updateProgress);
 
 audio.addEventListener('error', () => {
@@ -719,10 +733,16 @@ audio.addEventListener('error', () => {
   toast('This recitation could not be loaded. Try another reciter.');
 });
 audio.addEventListener('loadstart', () => {
-  if (audio.src === audioUrl(state.audioAyahs[state.index] || {})) delete audio.dataset.retried;
+  if (audio.src === new URL(playUrl(state.audioAyahs[state.index] || {}), document.baseURI).href) delete audio.dataset.retried;
 });
 
 audio.addEventListener('ended', () => {
+  if (sleep.atSurahEnd && state.index >= state.audioAyahs.length - 1) {
+    clearSleep();
+    state.playing = false;
+    syncPlayer();
+    return;
+  }
   if (state.repeat) return playIndex(state.index);
   if (state.index < state.audioAyahs.length - 1) return playIndex(state.index + 1);
   // End of surah: continue with the next one.
@@ -756,7 +776,7 @@ async function changeReciter(id) {
   updateNow();
   if (!state.surahNum) return;
   try {
-    state.audioAyahs = reciterById(id).folder ? state.ayahs : (await api(`/surah/${state.surahNum}/${id}`)).ayahs;
+    state.audioAyahs = reciterById(id).folder ? state.ayahs : (await api(`/surah/${state.surahNum}/${id}`).catch(() => ({ ayahs: state.ayahs }))).ayahs;
     if (wasPlaying) playIndex(state.index);
     else if (state.hasSrc) {
       audio.pause();
@@ -804,6 +824,13 @@ function setupControls() {
 
   if (!SPEEDS.includes(state.speed)) state.speed = 1;
   audio.playbackRate = state.speed;
+  sleepMenu = createDropdown($('sleepMenu'), {
+    label: 'Sleep timer',
+    options: SLEEP_OPTIONS,
+    value: 'off',
+    onChange: setSleep
+  });
+
   createDropdown($('speedMenu'), {
     label: 'Playback speed',
     options: SPEEDS.map((v) => ({ value: String(v), label: v + 'x' })),
@@ -838,6 +865,16 @@ function setupControls() {
 
   $('tabSurahs').addEventListener('click', () => selectTab('surahs'));
   $('tabSaved').addEventListener('click', () => selectTab('saved'));
+  $('tabFind').addEventListener('click', () => selectTab('find'));
+
+  let findTimer;
+  $('findInput').addEventListener('input', (e) => {
+    clearTimeout(findTimer);
+    findTimer = setTimeout(() => runFind(e.target.value), 250);
+  });
+  $('findInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { clearTimeout(findTimer); runFind(e.target.value); }
+  });
 
   const search = $('search');
   search.addEventListener('input', () => renderSurahList(search.value));
@@ -878,6 +915,332 @@ function setupControls() {
   syncPlayer();
 }
 
+/* ---------- Sleep timer ---------- */
+
+const SLEEP_OPTIONS = [
+  { value: 'off', label: 'Sleep timer off', short: 'Sleep' },
+  { value: '15', label: 'Stop in 15 minutes', short: '15 min' },
+  { value: '30', label: 'Stop in 30 minutes', short: '30 min' },
+  { value: '45', label: 'Stop in 45 minutes', short: '45 min' },
+  { value: '60', label: 'Stop in 60 minutes', short: '60 min' },
+  { value: 'surah', label: 'Stop at the end of this surah', short: 'Surah end' }
+];
+const sleep = { endsAt: 0, atSurahEnd: false };
+let sleepMenu;
+let fadeTimer;
+
+function clearSleep() {
+  sleep.endsAt = 0;
+  sleep.atSurahEnd = false;
+  if (sleepMenu) sleepMenu.set('off');
+}
+
+function setSleep(v) {
+  sleep.endsAt = 0;
+  sleep.atSurahEnd = false;
+  if (v === 'surah') {
+    sleep.atSurahEnd = true;
+    toast('Playback will stop at the end of this surah.');
+  } else if (v !== 'off') {
+    sleep.endsAt = Date.now() + Number(v) * 60000;
+    toast(`Playback will stop in ${v} minutes.`);
+  }
+}
+
+// Checked from timeupdate, which keeps firing while audio plays in a background tab.
+function checkSleep() {
+  if (!sleep.endsAt || Date.now() < sleep.endsAt) return;
+  clearSleep();
+  clearInterval(fadeTimer);
+  let n = 0;
+  fadeTimer = setInterval(() => {
+    n++;
+    audio.volume = Math.max(0, 1 - n / 20);
+    if (n >= 20) { clearInterval(fadeTimer); audio.pause(); audio.volume = 1; }
+  }, 100);
+}
+
+/* ---------- Full text: download, offline reads, search ---------- */
+
+const TEXT_EDITION = 'quran-uthmani';
+const TEXT_EDITIONS = [TEXT_EDITION, 'en.sahih', 'ur.jalandhry', 'en.transliteration'];
+const fullCache = new Map();   // edition -> surahs[] (whole Quran, one request)
+const indexCache = new Map();  // edition -> flat searchable rows
+
+// One request per edition. The service worker keeps each response, so this also works offline.
+async function fullQuran(ed) {
+  if (fullCache.has(ed)) return fullCache.get(ed);
+  const res = await fetch(`${API}/quran/${ed}`);
+  if (!res.ok) throw new Error('Request failed (' + res.status + ')');
+  const json = await res.json();
+  if (json.code !== 200) throw new Error(json.status || 'The Quran API returned an error');
+  fullCache.set(ed, json.data.surahs);
+  return json.data.surahs;
+}
+
+// Rebuilds a /surah/N/edition payload from the downloaded full text when the network is unavailable.
+async function localSurah(path) {
+  const m = /^\/surah\/(\d+)\/([^/]+)$/.exec(path);
+  if (!m || !TEXT_EDITIONS.includes(m[2]) || !store.get('textOffline', 0)) return null;
+  try {
+    const found = (await fullQuran(m[2])).find((x) => x.number === Number(m[1]));
+    return found ? { ...found, numberOfAyahs: found.ayahs.length } : null;
+  } catch { return null; }
+}
+
+const AR_MARKS = /[\u0640\u064B-\u065F\u0670\u06D6-\u06ED]/g;
+const hasArabic = (t) => /[\u0600-\u06FF]/.test(t);
+const norm = (t) => t.replace(AR_MARKS, '').replace(/[\u0671\u0622\u0623\u0625]/g, '\u0627').replace(/\u0649/g, '\u064A').toLowerCase();
+
+async function searchIndex(ed) {
+  if (indexCache.has(ed)) return indexCache.get(ed);
+  const surahs = await fullQuran(ed);
+  const rows = surahs.flatMap((sr) => sr.ayahs.map((a) => {
+    let text = a.text;
+    // The Arabic edition glues the Bismillah onto ayah 1 of most surahs; keep it out of the results.
+    if (ed === TEXT_EDITION && a.numberInSurah === 1 && sr.number !== 1 && sr.number !== 9) {
+      text = text.split(' ').slice(BISMILLAH_WORDS).join(' ');
+    }
+    return { s: sr.number, a: a.numberInSurah, text, n: norm(text) };
+  }));
+  indexCache.set(ed, rows);
+  return rows;
+}
+
+function markWords(text, words) {
+  const low = text.toLowerCase();
+  const spans = [];
+  for (const w of words) {
+    let i = low.indexOf(w);
+    while (i !== -1) { spans.push([i, i + w.length]); i = low.indexOf(w, i + w.length); }
+  }
+  spans.sort((x, y) => x[0] - y[0]);
+  const out = [];
+  let pos = 0;
+  for (const [from, to] of spans) {
+    if (to <= pos) continue;
+    const start = Math.max(from, pos);
+    out.push(text.slice(pos, start), h('mark', { text: text.slice(start, to) }));
+    pos = to;
+  }
+  out.push(text.slice(pos));
+  return out;
+}
+
+function findItem(s, a, title, text, words) {
+  const rtl = text && hasArabic(text);
+  return h('li', {},
+    h('button', { class: 'find-btn', type: 'button', onclick: () => { closeDrawer(); goTo(s, a); } },
+      h('span', { class: 'find-ref', text: title }),
+      text ? h('span', { class: 'find-text', lang: rtl ? 'ar' : null, dir: rtl ? 'rtl' : null }, rtl ? text : markWords(text, words)) : null
+    ));
+}
+
+let findToken = 0;
+async function runFind(raw) {
+  const q = raw.trim();
+  const token = ++findToken;
+  const list = $('findList');
+  const status = $('findStatus');
+  list.replaceChildren();
+  if (!q) { status.textContent = ''; return; }
+
+  const ref = q.match(/^(\d{1,3})\s*[:.]\s*(\d{1,3})$/);
+  if (ref) {
+    const sr = state.surahs.find((x) => x.number === Number(ref[1]));
+    const ay = Number(ref[2]);
+    if (sr && ay >= 1 && ay <= sr.numberOfAyahs) {
+      status.textContent = '';
+      list.append(findItem(sr.number, ay, `Go to ${sr.englishName}, ayah ${ay}`, '', []));
+      return;
+    }
+  }
+  if (q.length < 2) { status.textContent = 'Type at least 2 characters.'; return; }
+
+  status.textContent = 'Searching…';
+  const words = norm(q).split(/\s+/).filter(Boolean);
+  const editions = hasArabic(q)
+    ? [TEXT_EDITION, ...(state.translation === 'ur.jalandhry' ? ['ur.jalandhry'] : [])]
+    : [state.translation === 'en.transliteration' ? 'en.transliteration' : 'en.sahih'];
+  try {
+    let hits = [];
+    for (const ed of editions) {
+      const rows = await searchIndex(ed);
+      if (token !== findToken) return;
+      hits = rows.filter((r) => words.every((w) => r.n.includes(w)));
+      if (hits.length) break;
+    }
+    if (token !== findToken) return;
+    if (!hits.length) { status.textContent = `No ayahs found for “${q}”.`; return; }
+    status.textContent = hits.length > 50
+      ? `${hits.length} ayahs found. Showing the first 50.`
+      : `${hits.length} ${hits.length === 1 ? 'ayah' : 'ayahs'} found.`;
+    for (const r of hits.slice(0, 50)) {
+      const sr = state.surahs.find((x) => x.number === r.s);
+      list.append(findItem(r.s, r.a, `${sr ? sr.englishName : 'Surah ' + r.s} ${r.s}:${r.a}`, r.text, words));
+    }
+  } catch {
+    if (token !== findToken) return;
+    status.textContent = 'Search needs an internet connection the first time. Download the text under Offline to search anywhere.';
+  }
+}
+
+/* ---------- Offline audio ---------- */
+
+const AUDIO_CACHE = 'tilawa-audio';
+const offlineAudio = store.get('offlineAudio', []);   // [{ s: surah, r: reciter id, first: global ayah no., count, bytes }]
+const offlineSet = new Set();                         // network URLs that have a downloaded copy
+let audioJob = null;                                  // { controller } while a download runs
+let textBusy = false;
+
+function surahAudioUrls(e) {
+  const r = reciterById(e.r);
+  return Array.from({ length: e.count }, (_, i) => r.folder
+    ? `${EVERYAYAH}/${r.folder}/${pad3(e.s)}${pad3(i + 1)}.mp3`
+    : `${AUDIO_CDN}/${r.bitrate}/${r.id}/${e.first + i}.mp3`);
+}
+function rebuildOfflineSet() {
+  offlineSet.clear();
+  offlineAudio.forEach((e) => surahAudioUrls(e).forEach((u) => offlineSet.add(u)));
+}
+rebuildOfflineSet();
+
+// A downloaded ayah is played through the service worker, which serves it with range support.
+function playUrl(a) {
+  const net = audioUrl(a);
+  if (offlineSet.size && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
+    const hit = [net, fallbackAudioUrl(a)].find((u) => offlineSet.has(u));
+    if (hit) return 'offline-audio?u=' + encodeURIComponent(hit);
+  }
+  return net;
+}
+
+const fmtMB = (b) => (b ? (b / 1048576).toFixed(1) + ' MB' : '');
+const swReady = () => 'caches' in window && 'serviceWorker' in navigator && Boolean(navigator.serviceWorker.controller);
+
+function renderOffline() {
+  const when = store.get('textOffline', 0);
+  $('textStatus').textContent = when
+    ? `Saved on ${new Date(when).toLocaleDateString()}. Reading and search work without internet.`
+    : 'Save the Arabic text and every translation (about 5 MB) so reading and search work without internet.';
+  $('textBtn').textContent = textBusy ? 'Downloading…' : when ? 'Update text' : 'Download all text';
+  $('textBtn').disabled = textBusy;
+
+  const sr = state.surah;
+  const done = sr && offlineAudio.some((e) => e.s === sr.number && e.r === state.reciter);
+  $('audioCurrent').textContent = sr
+    ? `${sr.englishName}, ${sr.numberOfAyahs} ayahs, read by ${reciterById(state.reciter).name}. Change the surah or reciter in the player first if you want a different one.`
+    : 'Open a surah first.';
+  $('audioBtn').textContent = audioJob ? 'Cancel download' : done ? 'Already downloaded' : 'Download this surah';
+  $('audioBtn').disabled = !audioJob && (!sr || done);
+
+  const list = $('audioList');
+  list.replaceChildren();
+  for (const e of offlineAudio) {
+    const name = (state.surahs.find((x) => x.number === e.s) || {}).englishName || 'Surah ' + e.s;
+    list.append(h('li', {},
+      h('span', { text: [name, reciterById(e.r).short, fmtMB(e.bytes)].filter(Boolean).join(', ') }),
+      h('button', { type: 'button', class: 'link-btn', onclick: () => removeAudio(e) }, 'Remove')
+    ));
+  }
+}
+
+async function downloadText() {
+  if (textBusy) return;
+  if (!swReady()) { $('textStatus').textContent = 'Reload the page once so the app can store files, then try again.'; return; }
+  textBusy = true;
+  renderOffline();
+  try {
+    await fetch(`${API}/surah`);
+    let i = 0;
+    for (const ed of TEXT_EDITIONS) {
+      $('textStatus').textContent = `Downloading ${++i} of ${TEXT_EDITIONS.length}…`;
+      await fullQuran(ed);
+    }
+    store.set('textOffline', Date.now());
+    fullCache.clear();
+    toast('The Quran text is saved for offline use.');
+  } catch {
+    toast('Download failed. Check your connection and try again.');
+  }
+  textBusy = false;
+  renderOffline();
+}
+
+async function downloadAudio() {
+  if (audioJob) { audioJob.controller.abort(); return; }
+  const sr = state.surah;
+  if (!sr) return;
+  if (!swReady()) { $('audioNote').textContent = 'Reload the page once so the app can store files, then try again.'; return; }
+  const entry = { s: sr.number, r: state.reciter, first: state.ayahs[0].number, count: state.ayahs.length, bytes: 0 };
+  const urls = surahAudioUrls(entry);
+  const cache = await caches.open(AUDIO_CACHE);
+  const controller = new AbortController();
+  audioJob = { controller };
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  const added = [];
+  const queue = urls.slice();
+  let done = 0;
+  const worker = async () => {
+    while (queue.length) {
+      const url = queue.shift();
+      const have = await cache.match(url);
+      if (have) {
+        entry.bytes += (await have.blob()).size;
+      } else {
+        const res = await fetch(url, { mode: 'cors', signal: controller.signal });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        entry.bytes += Number(res.headers.get('content-length')) || 0;
+        await cache.put(url, res);
+        added.push(url);
+      }
+      done++;
+      $('audioNote').textContent = `Downloaded ${done} of ${urls.length} ayahs…`;
+    }
+  };
+  renderOffline();
+  try {
+    await Promise.all([worker(), worker(), worker()]);
+    const at = offlineAudio.findIndex((e) => e.s === entry.s && e.r === entry.r);
+    if (at >= 0) offlineAudio.splice(at, 1);
+    offlineAudio.push(entry);
+    store.set('offlineAudio', offlineAudio);
+    rebuildOfflineSet();
+    $('audioNote').textContent = `Saved ${sr.englishName} for offline listening.`;
+  } catch (err) {
+    controller.abort();
+    await Promise.all(added.map((u) => cache.delete(u)));
+    $('audioNote').textContent = err && err.name === 'AbortError'
+      ? 'Download cancelled.'
+      : 'Download failed. Check your connection and try again. Some audio servers do not allow offline saving.';
+  }
+  audioJob = null;
+  renderOffline();
+}
+
+async function removeAudio(entry) {
+  try {
+    const cache = await caches.open(AUDIO_CACHE);
+    await Promise.all(surahAudioUrls(entry).map((u) => cache.delete(u)));
+  } catch { /* nothing cached */ }
+  const at = offlineAudio.indexOf(entry);
+  if (at >= 0) offlineAudio.splice(at, 1);
+  store.set('offlineAudio', offlineAudio);
+  rebuildOfflineSet();
+  $('audioNote').textContent = '';
+  renderOffline();
+}
+
+function setupOffline() {
+  const dlg = $('offline');
+  if (typeof dlg.showModal !== 'function') { $('offlineBtn').hidden = true; return; }
+  $('offlineBtn').addEventListener('click', () => { closeDrawer(); $('audioNote').textContent = ''; renderOffline(); dlg.showModal(); });
+  $('offlineClose').addEventListener('click', () => dlg.close());
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+  $('textBtn').addEventListener('click', downloadText);
+  $('audioBtn').addEventListener('click', downloadAudio);
+}
+
 /* ---------- Welcome dialog ---------- */
 
 function setupWelcome() {
@@ -896,6 +1259,7 @@ function setupWelcome() {
 async function init() {
   setupControls();
   setupWelcome();
+  setupOffline();
   try {
     state.surahs = await api('/surah');
   } catch (err) {
