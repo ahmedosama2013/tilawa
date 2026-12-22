@@ -418,7 +418,7 @@ input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border-radius
 
 /* ---------- Offline dialog ---------- */
 #aboutBtn { margin-right: 16px; }
-.offline { padding: 24px; }
+.offline { padding: 24px; max-height: calc(100dvh - 32px); overflow-y: auto; }
 .offline h2 { margin-bottom: 16px; }
 .offline h3 { margin: 0 0 4px; font-size: 1rem; font-weight: 600; }
 .offline .off-sec p { margin: 0 0 12px; }
@@ -428,3 +428,7 @@ input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border-radius
 .offline .off-list { list-style: none; margin: 8px 0 0; padding: 0; }
 .offline .off-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 0.875rem; color: var(--text-2); }
 .offline .off-close { display: block; margin: 20px auto 0; }
+.offline .off-reciters { list-style: none; margin: 0 0 12px; padding: 0; }
+.offline .off-reciters label { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; cursor: pointer; font-size: 0.9375rem; color: var(--text); }
+.offline .off-reciters input { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); }
+.offline .off-reciters small { display: block; font-size: 0.8125rem; color: var(--muted); }

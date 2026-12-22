@@ -1115,8 +1115,19 @@ function playUrl(a) {
   return net;
 }
 
-const fmtMB = (b) => (b ? (b / 1048576).toFixed(1) + ' MB' : '');
+const fmtMB = (b) => (b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : b >= 10485760 ? Math.round(b / 1048576) + ' MB' : b ? (b / 1048576).toFixed(1) + ' MB' : '');
 const swReady = () => 'caches' in window && 'serviceWorker' in navigator && Boolean(navigator.serviceWorker.controller);
+const surahName = (n) => (state.surahs.find((x) => x.number === n) || {}).englishName || 'Surah ' + n;
+const kbpsOf = (r) => r.bitrate || Number((/_(\d+)kbps/.exec(r.folder || '') || [])[1]) || 128;
+const estimateBytes = (r) => kbpsOf(r) * 125 * 43200; // roughly 12 hours of recitation
+const picked = new Set();
+
+function surahEntry(s, rid) {
+  let first = 1;
+  for (const x of state.surahs) { if (x.number === s) break; first += x.numberOfAyahs; }
+  const sr = state.surahs.find((x) => x.number === s);
+  return { s, r: rid, first, count: sr.numberOfAyahs, bytes: 0 };
+}
 
 function renderOffline() {
   const when = store.get('textOffline', 0);
@@ -1126,22 +1137,45 @@ function renderOffline() {
   $('textBtn').textContent = textBusy ? 'Downloading…' : when ? 'Update text' : 'Download all text';
   $('textBtn').disabled = textBusy;
 
+  const busy = Boolean(audioJob);
+  const one = busy && audioJob.kind === 'one';
+  const all = busy && audioJob.kind === 'all';
   const sr = state.surah;
   const done = sr && offlineAudio.some((e) => e.s === sr.number && e.r === state.reciter);
   $('audioCurrent').textContent = sr
     ? `${sr.englishName}, ${sr.numberOfAyahs} ayahs, read by ${reciterById(state.reciter).name}. Change the surah or reciter in the player first if you want a different one.`
     : 'Open a surah first.';
-  $('audioBtn').textContent = audioJob ? 'Cancel download' : done ? 'Already downloaded' : 'Download this surah';
-  $('audioBtn').disabled = !audioJob && (!sr || done);
+  $('audioBtn').textContent = one ? 'Cancel download' : done ? 'Already downloaded' : 'Download this surah';
+  $('audioBtn').disabled = busy ? !one : (!sr || done);
+  $('allBtn').textContent = all ? 'Cancel download' : 'Download all surahs';
+  $('allBtn').disabled = busy && !all;
+
+  const boxes = $('allReciters');
+  boxes.replaceChildren();
+  for (const r of RECITERS) {
+    const have = offlineAudio.filter((e) => e.r === r.id).length;
+    const box = h('input', { type: 'checkbox', value: r.id });
+    box.checked = picked.has(r.id);
+    box.disabled = busy;
+    box.addEventListener('change', () => { if (box.checked) picked.add(r.id); else picked.delete(r.id); });
+    boxes.append(h('li', {}, h('label', {}, box,
+      h('span', {}, r.name, h('small', { text: `${have} of 114 surahs saved, about ${fmtMB(estimateBytes(r))} in full` })))));
+  }
 
   const list = $('audioList');
   list.replaceChildren();
-  for (const e of offlineAudio) {
-    const name = (state.surahs.find((x) => x.number === e.s) || {}).englishName || 'Surah ' + e.s;
-    list.append(h('li', {},
-      h('span', { text: [name, reciterById(e.r).short, fmtMB(e.bytes)].filter(Boolean).join(', ') }),
-      h('button', { type: 'button', class: 'link-btn', onclick: () => removeAudio(e) }, 'Remove')
-    ));
+  const row = (label, entries) => h('li', {},
+    h('span', { text: label }),
+    h('button', { type: 'button', class: 'link-btn', disabled: busy ? '' : null, onclick: () => removeAudio(entries) }, entries.length > 1 ? 'Remove all' : 'Remove'));
+  for (const r of RECITERS) {
+    const mine = offlineAudio.filter((e) => e.r === r.id).sort((x, y) => x.s - y.s);
+    if (!mine.length) continue;
+    if (mine.length <= 3) {
+      for (const e of mine) list.append(row([surahName(e.s), r.short, fmtMB(e.bytes)].filter(Boolean).join(', '), [e]));
+    } else {
+      const bytes = mine.reduce((n, e) => n + e.bytes, 0);
+      list.append(row([r.short, `${mine.length} surahs`, fmtMB(bytes)].filter(Boolean).join(', '), mine));
+    }
   }
 }
 
@@ -1167,20 +1201,9 @@ async function downloadText() {
   renderOffline();
 }
 
-async function downloadAudio() {
-  if (audioJob) { audioJob.controller.abort(); return; }
-  const sr = state.surah;
-  if (!sr) return;
-  if (!swReady()) { $('audioNote').textContent = 'Reload the page once so the app can store files, then try again.'; return; }
-  const entry = { s: sr.number, r: state.reciter, first: state.ayahs[0].number, count: state.ayahs.length, bytes: 0 };
-  const urls = surahAudioUrls(entry);
-  const cache = await caches.open(AUDIO_CACHE);
-  const controller = new AbortController();
-  audioJob = { controller };
-  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  const added = [];
-  const queue = urls.slice();
-  let done = 0;
+// Fetches every missing ayah of one surah. Rejects on failure or abort; `added` lists the new files.
+async function saveEntry(entry, cache, signal, added, onAyah) {
+  const queue = surahAudioUrls(entry);
   const worker = async () => {
     while (queue.length) {
       const url = queue.shift();
@@ -1188,57 +1211,135 @@ async function downloadAudio() {
       if (have) {
         entry.bytes += (await have.blob()).size;
       } else {
-        const res = await fetch(url, { mode: 'cors', signal: controller.signal });
+        const res = await fetch(url, { mode: 'cors', signal });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         entry.bytes += Number(res.headers.get('content-length')) || 0;
         await cache.put(url, res);
         added.push(url);
       }
-      done++;
-      $('audioNote').textContent = `Downloaded ${done} of ${urls.length} ayahs…`;
+      onAyah();
     }
   };
+  await Promise.all([worker(), worker(), worker()]);
+}
+
+function commitEntry(entry) {
+  const at = offlineAudio.findIndex((e) => e.s === entry.s && e.r === entry.r);
+  if (at >= 0) offlineAudio.splice(at, 1);
+  offlineAudio.push(entry);
+  store.set('offlineAudio', offlineAudio);
+  surahAudioUrls(entry).forEach((u) => offlineSet.add(u));
+}
+
+// Runs one or more surah downloads in order. Finished surahs are kept if the job stops part-way.
+async function runJob(kind, entries, doneMsg) {
+  const note = $(kind === 'all' ? 'allNote' : 'audioNote');
+  const cache = await caches.open(AUDIO_CACHE);
+  const controller = new AbortController();
+  audioJob = { controller, kind };
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  let lock = null;
+  try { lock = navigator.wakeLock ? await navigator.wakeLock.request('screen') : null; } catch { lock = null; }
+  const total = entries.reduce((n, e) => n + e.count, 0);
+  let done = 0;
+  let saved = 0;
+  const added = [];
   renderOffline();
   try {
-    await Promise.all([worker(), worker(), worker()]);
-    const at = offlineAudio.findIndex((e) => e.s === entry.s && e.r === entry.r);
-    if (at >= 0) offlineAudio.splice(at, 1);
-    offlineAudio.push(entry);
-    store.set('offlineAudio', offlineAudio);
-    rebuildOfflineSet();
-    $('audioNote').textContent = `Saved ${sr.englishName} for offline listening.`;
+    for (const entry of entries) {
+      added.length = 0;
+      await saveEntry(entry, cache, controller.signal, added, () => {
+        done++;
+        note.textContent = `${reciterById(entry.r).short}, ${surahName(entry.s)}. ${done} of ${total} ayahs (${Math.floor(done / total * 100)}%)`;
+      });
+      commitEntry(entry);
+      saved++;
+    }
+    note.textContent = doneMsg;
   } catch (err) {
     controller.abort();
     await Promise.all(added.map((u) => cache.delete(u)));
-    $('audioNote').textContent = err && err.name === 'AbortError'
+    note.textContent = (err && err.name === 'AbortError'
       ? 'Download cancelled.'
-      : 'Download failed. Check your connection and try again. Some audio servers do not allow offline saving.';
+      : 'Download failed. Check your connection and try again. Some audio servers do not allow offline saving.')
+      + (saved ? ` ${saved} ${saved === 1 ? 'surah was' : 'surahs were'} saved before it stopped.` : '');
   }
+  if (lock) lock.release().catch(() => {});
   audioJob = null;
   renderOffline();
 }
 
-async function removeAudio(entry) {
+async function downloadAudio() {
+  if (audioJob) { audioJob.controller.abort(); return; }
+  const sr = state.surah;
+  if (!sr) return;
+  if (!swReady()) { $('audioNote').textContent = 'Reload the page once so the app can store files, then try again.'; return; }
+  const entry = { s: sr.number, r: state.reciter, first: state.ayahs[0].number, count: state.ayahs.length, bytes: 0 };
+  await runJob('one', [entry], `Saved ${sr.englishName} for offline listening.`);
+}
+
+async function downloadAll() {
+  if (audioJob) { audioJob.controller.abort(); return; }
+  const note = $('allNote');
+  const ids = RECITERS.filter((r) => picked.has(r.id)).map((r) => r.id);
+  if (!ids.length) { note.textContent = 'Pick at least one reciter.'; return; }
+  if (!state.surahs.length) { note.textContent = 'The surah list has not loaded yet. Try again in a moment.'; return; }
+  if (!swReady()) { note.textContent = 'Reload the page once so the app can store files, then try again.'; return; }
+
+  const entries = [];
+  let need = 0;
+  for (const id of ids) {
+    let left = 0;
+    for (const sr of state.surahs) {
+      if (offlineAudio.some((e) => e.s === sr.number && e.r === id)) continue;
+      entries.push(surahEntry(sr.number, id));
+      left += sr.numberOfAyahs;
+    }
+    need += estimateBytes(reciterById(id)) * (left / 6236);
+  }
+  if (!entries.length) { note.textContent = 'Everything you picked is already downloaded.'; return; }
+
+  let free = Infinity;
+  try {
+    const est = await navigator.storage.estimate();
+    if (est && est.quota) free = est.quota - (est.usage || 0);
+  } catch { /* unknown, so do not block */ }
+  if (need > free * 0.9) {
+    note.textContent = `Not enough space: this needs about ${fmtMB(need)} and only about ${fmtMB(free)} is free. Pick fewer reciters.`;
+    return;
+  }
+  const names = ids.map((id) => reciterById(id).short).join(', ');
+  const room = Number.isFinite(free) ? ` About ${fmtMB(free)} is free on this device.` : '';
+  if (!window.confirm(`Download the whole Quran for ${names}? This is about ${fmtMB(need)}.${room} Keep this page open until it finishes.`)) return;
+  await runJob('all', entries, `Done. ${ids.length === 1 ? 'The whole Quran is' : 'The whole Quran for ' + ids.length + ' reciters is'} saved for offline listening.`);
+}
+
+async function removeAudio(entries) {
+  if (audioJob) return;
   try {
     const cache = await caches.open(AUDIO_CACHE);
-    await Promise.all(surahAudioUrls(entry).map((u) => cache.delete(u)));
+    await Promise.all(entries.flatMap((e) => surahAudioUrls(e).map((u) => cache.delete(u))));
   } catch { /* nothing cached */ }
-  const at = offlineAudio.indexOf(entry);
-  if (at >= 0) offlineAudio.splice(at, 1);
+  for (const e of entries) {
+    const at = offlineAudio.indexOf(e);
+    if (at >= 0) offlineAudio.splice(at, 1);
+  }
   store.set('offlineAudio', offlineAudio);
   rebuildOfflineSet();
   $('audioNote').textContent = '';
+  $('allNote').textContent = '';
   renderOffline();
 }
 
 function setupOffline() {
   const dlg = $('offline');
   if (typeof dlg.showModal !== 'function') { $('offlineBtn').hidden = true; return; }
-  $('offlineBtn').addEventListener('click', () => { closeDrawer(); $('audioNote').textContent = ''; renderOffline(); dlg.showModal(); });
+  $('offlineBtn').addEventListener('click', () => { closeDrawer(); $('audioNote').textContent = ''; $('allNote').textContent = ''; renderOffline(); dlg.showModal(); });
   $('offlineClose').addEventListener('click', () => dlg.close());
   dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
   $('textBtn').addEventListener('click', downloadText);
   $('audioBtn').addEventListener('click', downloadAudio);
+  $('allBtn').addEventListener('click', downloadAll);
 }
 
 /* ---------- Welcome dialog ---------- */
