@@ -110,7 +110,7 @@ function createDropdown(root, { label, options, value, onChange }) {
     class: 'dd-opt', role: 'option', id: `${uid}-opt-${i}`, 'aria-selected': 'false'
   }, h('span', { text: o.label }), h('span', { class: 'dd-check', html: ICONS.check })));
   list.append(...items);
-  root.append(btn, list);
+  root.replaceChildren(btn, list);
 
   const isOpen = () => root.classList.contains('open');
 
@@ -1368,10 +1368,15 @@ function setupWelcome() {
 
 /* ---------- Init ---------- */
 
+let uiReady = false;
 async function init() {
-  setupControls();
-  setupWelcome();
-  setupOffline();
+  // init() runs again when the user taps Retry after a failed load, so the UI is only set up once.
+  if (!uiReady) {
+    uiReady = true;
+    setupControls();
+    setupWelcome();
+    setupOffline();
+  }
   try {
     state.surahs = await api('/surah');
   } catch (err) {
