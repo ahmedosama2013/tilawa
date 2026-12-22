@@ -384,6 +384,25 @@ input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border-radius
   border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 .welcome::backdrop { background: rgba(0, 0, 0, 0.6); }
+
+/* Dialogs fade and rise in, and fade out on close. Browsers without these features just show and hide instantly. */
+.welcome {
+  opacity: 0; transform: translateY(16px) scale(0.97);
+  transition: opacity 0.22s ease, transform 0.22s ease, overlay 0.22s allow-discrete, display 0.22s allow-discrete;
+}
+.welcome[open] { opacity: 1; transform: none; }
+.welcome::backdrop {
+  opacity: 0;
+  transition: opacity 0.22s ease, overlay 0.22s allow-discrete, display 0.22s allow-discrete;
+}
+.welcome[open]::backdrop { opacity: 1; }
+@starting-style {
+  .welcome[open] { opacity: 0; transform: translateY(16px) scale(0.97); }
+  .welcome[open]::backdrop { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .welcome, .welcome::backdrop { transition: none; }
+}
 .welcome-mark { margin: 0; font-family: var(--font-ar); font-size: 3rem; line-height: 1.8; color: var(--accent); text-align: center; }
 .welcome h2 { margin: 0 0 8px; text-align: center; font-size: 1.375rem; font-weight: 600; }
 .welcome p { margin: 0 0 16px; color: var(--text-2); }

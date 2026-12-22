@@ -689,12 +689,23 @@ function updateProgress() {
   $('timeTotal').textContent = fmtTime(audio.duration);
 }
 
+let mediaKey = '';
 function updateMediaSession() {
   if (!('mediaSession' in navigator) || !state.surah) return;
+  // Only changes with the surah or reciter, so the lock screen and notification stay steady between ayahs.
+  const key = state.surah.number + '|' + state.reciter;
+  if (key === mediaKey) return;
+  mediaKey = key;
+  const icon = (file) => new URL(file, document.baseURI).href;
+  const meaning = state.surah.englishNameTranslation;
   navigator.mediaSession.metadata = new MediaMetadata({
-    title: `${state.surah.englishName}, ayah ${state.index + 1}`,
+    title: meaning ? `${state.surah.englishName} · ${meaning}` : state.surah.englishName,
     artist: reciterById(state.reciter).name,
-    album: 'Tilawa'
+    album: 'Tilawa',
+    artwork: [
+      { src: icon('icon-192.png'), sizes: '192x192', type: 'image/png' },
+      { src: icon('icon-512.png'), sizes: '512x512', type: 'image/png' }
+    ]
   });
   navigator.mediaSession.setActionHandler('play', () => audio.play().catch(onPlayError));
   navigator.mediaSession.setActionHandler('pause', () => audio.pause());
