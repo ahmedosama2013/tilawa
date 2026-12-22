@@ -34,3 +34,5 @@ Quran audio hosting: the recitation audio files are streamed from `cdn.islamic.n
 Made By : ahmedosama2013b@gmail.com
 
 Link : https://tilawaquranapp.netlify.app
+
+<img width="1894" height="1080" alt="Tilawa" src="https://github.com/user-attachments/assets/e3d7218c-cb1f-44d2-b683-9ba4503b9451" />
